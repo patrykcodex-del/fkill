@@ -31,6 +31,18 @@ async function waitForReady(pid) {
 	}
 }
 
+async function waitForFile(filePath) {
+	const timeout = 2000;
+	const start = Date.now();
+	while (!fs.existsSync(filePath)) {
+		if (Date.now() - start > timeout) {
+			throw new Error(`File ${filePath} was not created within ${timeout}ms`);
+		}
+
+		await delay(10); // eslint-disable-line no-await-in-loop
+	}
+}
+
 test('pid', async () => {
 	const pid = await noopProcess();
 	await fkill(pid, {force: true});
@@ -301,5 +313,44 @@ if (process.platform !== 'win32') {
 		await fkill(-pid, {force: true});
 
 		await noopProcessKilled(pid);
+	});
+
+	test('tree kills child processes by default', async () => {
+		const readyFile = path.join(os.tmpdir(), `fkill-tree-ready-${Date.now()}`);
+		const childPidFile = path.join(os.tmpdir(), `fkill-tree-child-${Date.now()}`);
+		const child = childProcess.spawn(process.execPath, ['fixture-tree.js', readyFile, childPidFile], {stdio: 'ignore'});
+		const {pid} = child;
+
+		await waitForFile(readyFile);
+		await waitForFile(childPidFile);
+		const childPid = Number(fs.readFileSync(childPidFile, 'utf8'));
+
+		assert.strictEqual(await processExists(pid), true);
+		assert.strictEqual(await processExists(childPid), true);
+
+		await fkill(pid, {force: true, waitForExit: 2000});
+		await noopProcessKilled(pid);
+		await noopProcessKilled(childPid);
+	});
+
+	test('tree false only kills the parent process', async () => {
+		const readyFile = path.join(os.tmpdir(), `fkill-tree-ready-${Date.now()}`);
+		const childPidFile = path.join(os.tmpdir(), `fkill-tree-child-${Date.now()}`);
+		const child = childProcess.spawn(process.execPath, ['fixture-tree.js', readyFile, childPidFile], {stdio: 'ignore'});
+		const {pid} = child;
+
+		await waitForFile(readyFile);
+		await waitForFile(childPidFile);
+		const childPid = Number(fs.readFileSync(childPidFile, 'utf8'));
+
+		assert.strictEqual(await processExists(pid), true);
+		assert.strictEqual(await processExists(childPid), true);
+
+		await fkill(pid, {force: true, tree: false, waitForExit: 2000});
+		await noopProcessKilled(pid);
+		assert.strictEqual(await processExists(childPid), true);
+
+		await fkill(childPid, {force: true});
+		await noopProcessKilled(childPid);
 	});
 }
