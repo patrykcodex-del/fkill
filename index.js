@@ -196,6 +196,53 @@ const getCurrentProcessParentsPID = processes => {
 	return pids;
 };
 
+const getDescendantPids = (processes, pid) => {
+	const childrenByParent = new Map();
+
+	for (const process_ of processes) {
+		if (!childrenByParent.has(process_.ppid)) {
+			childrenByParent.set(process_.ppid, []);
+		}
+
+		childrenByParent.get(process_.ppid).push(process_.pid);
+	}
+
+	const descendantPids = [];
+	const queue = [...(childrenByParent.get(pid) ?? [])];
+
+	while (queue.length > 0) {
+		const descendantPid = queue.shift();
+		descendantPids.push(descendantPid);
+		queue.push(...(childrenByParent.get(descendantPid) ?? []));
+	}
+
+	return descendantPids;
+};
+
+const expandProcessTreeInputs = async parsedInputsMap => {
+	if (process.platform === 'win32') {
+		return parsedInputsMap;
+	}
+
+	const processes = await psList();
+	const protectedPids = new Set(getCurrentProcessParentsPID(processes));
+	const expandedInputsMap = new Map(parsedInputsMap);
+
+	for (const parsedInput of parsedInputsMap.values()) {
+		if (typeof parsedInput !== 'number' || parsedInput <= 0) {
+			continue;
+		}
+
+		for (const pid of getDescendantPids(processes, parsedInput)) {
+			if (!protectedPids.has(pid)) {
+				expandedInputsMap.set(pid, pid);
+			}
+		}
+	}
+
+	return expandedInputsMap;
+};
+
 const waitForProcessExit = async (parsedInputsMap, timeout, silent) => {
 	const endTime = Date.now() + timeout;
 	let interval = ALIVE_CHECK_MIN_INTERVAL;
@@ -253,7 +300,7 @@ export default async function fkill(inputs, options = {}) {
 	inputs = [inputs].flat();
 
 	// Parse ports to PIDs upfront for correct existence checking.
-	const parsedInputsMap = new Map(await Promise.all(inputs.map(async input => {
+	let parsedInputsMap = new Map(await Promise.all(inputs.map(async input => {
 		try {
 			return [input, await parseInput(input)];
 		} catch {
@@ -261,6 +308,10 @@ export default async function fkill(inputs, options = {}) {
 			return [input, input];
 		}
 	})));
+
+	if (options.tree !== false) {
+		parsedInputsMap = await expandProcessTreeInputs(parsedInputsMap);
+	}
 
 	const exists = await processExistsMultiple([...parsedInputsMap.values()]);
 
@@ -281,7 +332,7 @@ export default async function fkill(inputs, options = {}) {
 		}
 	};
 
-	await Promise.all(inputs.map(input => handleKill(input)));
+	await Promise.all([...parsedInputsMap.keys()].map(input => handleKill(input)));
 
 	if (errors.length > 0 && !options.silent) {
 		throw new AggregateError(errors, 'Failed to kill processes');

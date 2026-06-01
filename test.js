@@ -302,4 +302,43 @@ if (process.platform !== 'win32') {
 
 		await noopProcessKilled(pid);
 	});
+
+	test('kill process tree by PID', async () => {
+		const readyFile = path.join(os.tmpdir(), `fkill-tree-ready-${process.pid}-${Date.now()}`);
+		const childPidFile = path.join(os.tmpdir(), `fkill-tree-child-${process.pid}-${Date.now()}`);
+		const child = childProcess.spawn(process.execPath, ['fixture-tree.js', readyFile, childPidFile], {
+			stdio: 'ignore',
+		});
+
+		try {
+			const timeout = 2000;
+			const start = Date.now();
+			while (!fs.existsSync(readyFile)) {
+				if (Date.now() - start > timeout) {
+					throw new Error(`Process tree ${child.pid} did not become ready within ${timeout}ms`);
+				}
+
+				await delay(10); // eslint-disable-line no-await-in-loop
+			}
+
+			const grandchildPid = Number(fs.readFileSync(childPidFile, 'utf8'));
+			assert.strictEqual(await processExists(child.pid), true);
+			assert.strictEqual(await processExists(grandchildPid), true);
+
+			await fkill(child.pid, {force: true});
+			await new Promise(resolve => {
+				child.once('exit', resolve);
+				setTimeout(resolve, 1000);
+			});
+
+			await noopProcessKilled(child.pid);
+			await noopProcessKilled(grandchildPid);
+		} finally {
+			fs.rmSync(readyFile, {force: true});
+			fs.rmSync(childPidFile, {force: true});
+			if (await processExists(child.pid)) {
+				await fkill(child.pid, {force: true, silent: true});
+			}
+		}
+	});
 }
